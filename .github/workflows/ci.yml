@@ -355,7 +355,7 @@ jobs:
       - name: Run audit
         # v2.0.0
         uses: >-
-          rustsec/audit-check@dd51754d4e59da7395a4cd9b593f0ff2d61a9b95
+          rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
 
