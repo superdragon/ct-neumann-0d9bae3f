@@ -1,0 +1,340 @@
+---
+name: Documentation
+
+"on":
+  push:
+    branches: [main]
+    paths:
+      - 'docs/**'
+      - '**/src/**/*.rs'
+      - '**/Cargo.toml'
+      - '.github/workflows/docs.yml'
+  pull_request:
+    paths:
+      - 'docs/**'
+      - '**/src/**/*.rs'
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  rustdoc:
+    name: Build API Docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # nightly
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: nightly
+          components: rust-docs
+
+      - name: Cache cargo
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Build rustdoc
+        run: |
+          RUSTDOCFLAGS="--cfg docsrs -Dwarnings" \
+            cargo +nightly doc \
+            --workspace \
+            --no-deps \
+            --all-features \
+            -Zunstable-options \
+            -Zrustdoc-scrape-examples
+
+      - name: Upload rustdoc
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: rustdoc
+          path: target/doc
+          retention-days: 7
+
+  mdbook:
+    name: Build Book
+    needs: [benchmarks]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Download bench-docs
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        continue-on-error: true
+        with:
+          name: bench-docs
+          path: docs/book/src/reference/benchmarks/
+
+      - name: Install mdBook
+        run: |
+          mkdir -p ~/.local/bin
+          BASE="https://github.com/rust-lang/mdBook/releases/download"
+          VER="v0.4.52"
+          ARCHIVE="mdbook-$VER-x86_64-unknown-linux-gnu.tar.gz"
+          curl -sSL "$BASE/$VER/$ARCHIVE" | tar -xz -C ~/.local/bin
+          cargo install mdbook-mermaid@0.12.6 \
+            mdbook-admonish \
+            mdbook-linkcheck
+
+      - name: Build book
+        working-directory: docs/book
+        run: |
+          mdbook-mermaid install .
+          mdbook-admonish install .
+          mdbook build
+
+      - name: Check links
+        working-directory: docs/book
+        run: mdbook-linkcheck --standalone
+
+      - name: Upload book
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: book
+          path: docs/book-output
+          retention-days: 7
+
+  bench-run:
+    name: Bench ${{ matrix.group }}
+    runs-on: ubuntu-latest
+    # 45m was occasionally insufficient on cold-cache runners — release builds
+    # of the specialized group (4 crates + transitive deps) eat most of the
+    # budget before bench iterations start.
+    timeout-minutes: 60
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - group: store-core
+            packages: --package tensor_store
+            benches: >-
+              --bench tensor_store_bench
+              --bench wal_bench
+            filter: >-
+              ^(put|get|scan|concurrent|mixed|bloom|
+              sparse|snapshot|metadata|delta|
+              kmeans|tiered|wal)
+          - group: store-hnsw
+            packages: --package tensor_store
+            benches: >-
+              --bench tensor_store_bench
+              --bench hnsw_concurrent_bench
+            filter: '^hnsw'
+          - group: parsers
+            packages: >-
+              --package tensor_compress
+              --package neumann_parser
+            filter: '.'
+          - group: engines
+            packages: >-
+              --package relational_engine
+              --package graph_engine
+              --package vector_engine
+            filter: '.'
+          - group: cache
+            packages: --package tensor_cache
+            filter: '.'
+          - group: specialized
+            packages: >-
+              --package tensor_vault
+              --package tensor_blob
+              --package tensor_checkpoint
+              --package tensor_unified
+            filter: '.'
+          - group: distributed
+            packages: >-
+              --package tensor_chain
+              --package query_router
+              --package neumann-db
+              --package neumann_server
+            filter: '.'
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache cargo
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc, mold, and clang
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Run benchmarks (quick mode)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+        run: >-
+          cargo bench
+          ${{ matrix.packages }}
+          ${{ matrix.benches || '--bench ''*''' }}
+          --
+          --noplot
+          --warm-up-time 1
+          --measurement-time 2
+          --sample-size 10
+          --nresamples 500
+          '${{ matrix.filter }}'
+
+      - name: Upload Criterion output
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: criterion-${{ matrix.group }}
+          path: target/criterion
+          retention-days: 7
+
+  benchmarks:
+    name: Generate Benchmark Docs
+    needs: [bench-run]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Download all Criterion outputs
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: criterion-*
+          path: target/criterion
+          merge-multiple: true
+
+      - name: Install jq and bc
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y jq bc
+
+      - name: Generate benchmark summary
+        run: |
+          chmod +x scripts/generate-bench-docs.sh
+          ./scripts/generate-bench-docs.sh
+
+      - name: Upload updated benchmark docs
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: bench-docs
+          path: docs/book/src/reference/benchmarks/
+          retention-days: 7
+
+      - name: Upload Criterion reports
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: criterion-reports
+          path: target/criterion
+          retention-days: 7
+
+      - name: Upload baseline for PR comparisons
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: criterion-baseline
+          path: target/criterion/**/new/estimates.json
+          retention-days: 30
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: [rustdoc, mdbook, benchmarks]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download book
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: book
+          path: public/
+
+      - name: Download rustdoc
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: rustdoc
+          path: public/api/
+
+      - name: Download Criterion HTML reports
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        continue-on-error: true
+        with:
+          name: criterion-reports
+          path: public/benchmarks/
+
+      - name: Setup Pages
+        # v5.0.0
+        uses: >-
+          actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+
+      - name: Upload artifact
+        # v3.0.1
+        uses: >-
+          actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: public/
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        # v4.0.5
+        uses: >-
+          actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

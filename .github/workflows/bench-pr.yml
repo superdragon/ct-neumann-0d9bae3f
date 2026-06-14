@@ -1,0 +1,333 @@
+---
+name: Benchmark PR
+
+"on":
+  pull_request:
+    types: [labeled, opened, synchronize]
+    paths:
+      - 'tensor_store/src/**'
+      - 'relational_engine/src/**'
+      - 'graph_engine/src/**'
+      - 'vector_engine/src/**'
+      - 'tensor_chain/src/**'
+      - 'query_router/src/**'
+      - '**/benches/**'
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  benchmark:
+    name: Run Benchmarks
+    if: >-
+      github.event.label.name == 'bench' ||
+      (github.event_name == 'pull_request' && github.event.action != 'labeled')
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout PR
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed crates with benchmarks
+        id: crates
+        run: |
+          BASE_SHA=${{ github.event.pull_request.base.sha }}
+          DIRS=""
+          for dir in tensor_store relational_engine graph_engine \
+                     vector_engine tensor_chain query_router \
+                     tensor_compress neumann_parser tensor_blob \
+                     tensor_cache tensor_vault tensor_checkpoint \
+                     tensor_unified tensor_spatial neumann_server \
+                     neumann_shell; do
+            if ! git diff --quiet "${BASE_SHA}...HEAD" -- "$dir/"; then
+              DIRS="$DIRS $dir"
+            fi
+          done
+          DIRS=$(echo "$DIRS" | xargs)
+          if [ -z "$DIRS" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "No benchmarkable crates changed — skipping"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "dirs=$DIRS" >> "$GITHUB_OUTPUT"
+            echo "Changed crate dirs: $DIRS"
+          fi
+
+      - name: Try to download main baseline
+        if: steps.crates.outputs.skip != 'true'
+        id: baseline
+        # v4.3.0
+        uses: >-
+          actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        continue-on-error: true
+        with:
+          name: criterion-baseline
+          path: target/criterion
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          repository: ${{ github.repository }}
+          run-id: ${{ github.event.pull_request.base.sha }}
+
+      - name: Checkout base branch (fallback)
+        if: >-
+          steps.crates.outputs.skip != 'true' &&
+          steps.baseline.outcome == 'failure'
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.base_ref }}
+          path: base
+
+      - name: Install Rust toolchain
+        if: steps.crates.outputs.skip != 'true'
+        # stable
+        uses: dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        if: steps.crates.outputs.skip != 'true'
+        # v2.7.8
+        uses: Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc
+        if: steps.crates.outputs.skip != 'true'
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Install critcmp
+        if: steps.crates.outputs.skip != 'true'
+        run: cargo install critcmp
+
+      - name: Benchmark base branch (fallback)
+        if: >-
+          steps.crates.outputs.skip != 'true' &&
+          steps.baseline.outcome == 'failure'
+        working-directory: base
+        run: |
+          PKGS=""
+          for dir in ${{ steps.crates.outputs.dirs }}; do
+            if [ -f "$dir/Cargo.toml" ]; then
+              pkg=$(sed -n 's/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml" \
+                    | head -1)
+              if [ -n "$pkg" ]; then
+                PKGS="$PKGS -p $pkg"
+              fi
+            fi
+          done
+          echo "Benchmarking base packages:$PKGS"
+          if [ -n "$PKGS" ]; then
+            # shellcheck disable=SC2086
+            cargo bench $PKGS --bench '*' -- --save-baseline base
+          fi
+
+      - name: Copy cached baseline
+        if: >-
+          steps.crates.outputs.skip != 'true' &&
+          steps.baseline.outcome == 'success'
+        run: |
+          echo "Using cached main baseline from artifact"
+
+      - name: Benchmark PR branch
+        if: steps.crates.outputs.skip != 'true'
+        run: |
+          PKGS=""
+          for dir in ${{ steps.crates.outputs.dirs }}; do
+            if [ -f "$dir/Cargo.toml" ]; then
+              pkg=$(sed -n 's/^name = "\(.*\)"/\1/p' "$dir/Cargo.toml" \
+                    | head -1)
+              if [ -n "$pkg" ]; then
+                PKGS="$PKGS -p $pkg"
+              fi
+            fi
+          done
+          echo "Benchmarking PR packages:$PKGS"
+          if [ -n "$PKGS" ]; then
+            # shellcheck disable=SC2086
+            cargo bench $PKGS --bench '*' -- --save-baseline pr
+          fi
+
+      - name: Compare benchmarks with per-crate thresholds
+        if: steps.crates.outputs.skip != 'true'
+        id: compare
+        run: |
+          critcmp base pr > bench-comparison.txt 2>&1 || true
+
+          python3 - << 'PYEOF'
+          import re
+          import sys
+
+          # Parse bench-thresholds.toml for per-crate thresholds
+          thresholds = {}
+          default_pct = 15
+          current_crate = None
+
+          with open("bench-thresholds.toml") as f:
+              for line in f:
+                  line = line.strip()
+                  m = re.match(r'^\[defaults\]', line)
+                  if m:
+                      current_crate = "__defaults__"
+                      continue
+                  m = re.match(r'^\[crates\.(\w+)\]', line)
+                  if m:
+                      current_crate = m.group(1)
+                      continue
+                  m = re.match(r'^max_regression_pct\s*=\s*(\d+)', line)
+                  if m:
+                      val = int(m.group(1))
+                      if current_crate == "__defaults__":
+                          default_pct = val
+                      elif current_crate:
+                          thresholds[current_crate] = val
+
+          # Map benchmark group names to crate names
+          group_to_crate = {
+              "insert": "relational_engine",
+              "batch_insert": "relational_engine",
+              "select": "relational_engine",
+              "aggregation": "relational_engine",
+              "group_by": "relational_engine",
+              "join": "relational_engine",
+              "create_nodes": "graph_engine",
+              "create_edges": "graph_engine",
+              "neighbors": "graph_engine",
+              "traverse": "graph_engine",
+              "find_path": "graph_engine",
+              "weighted_shortest_path": "graph_engine",
+              "store_embedding": "vector_engine",
+              "search_similar": "vector_engine",
+              "metric_comparison": "vector_engine",
+              "hnsw": "vector_engine",
+              "tensor_store": "tensor_store",
+              "tensor_compress": "tensor_compress",
+              "tensor_chain": "tensor_chain",
+              "distributed": "tensor_chain",
+              "tensor_vault": "tensor_vault",
+              "tensor_cache": "tensor_cache",
+              "tensor_blob": "tensor_blob",
+              "blob": "tensor_blob",
+              "neumann_parser": "neumann_parser",
+              "query_router": "query_router",
+              "neumann_shell": "neumann",
+              "neumann_server": "neumann_server",
+              "tensor_unified": "tensor_unified",
+              "tensor_checkpoint": "tensor_checkpoint",
+              "checkpoint": "tensor_checkpoint",
+          }
+
+          violations = []
+          with open("bench-comparison.txt") as f:
+              for line in f:
+                  # Match: group/bench base 1.234ms pr 1.500ms +21.55%
+                  m = re.search(r'\+(\d+\.?\d*)%', line)
+                  if not m:
+                      continue
+                  pct = float(m.group(1))
+                  # Extract group name (first column, before /)
+                  parts = line.strip().split()
+                  if not parts:
+                      continue
+                  bench_name = parts[0]
+                  group = bench_name.split("/")[0] \
+                      if "/" in bench_name else bench_name
+
+                  # Find crate for this group
+                  crate_name = None
+                  for prefix, crate in group_to_crate.items():
+                      if group.startswith(prefix):
+                          crate_name = crate
+                          break
+
+                  threshold = thresholds.get(
+                      crate_name, default_pct
+                  ) if crate_name else default_pct
+                  if pct >= threshold:
+                      violations.append(
+                          f"{bench_name}: +{pct:.1f}%"
+                          f" (threshold: {threshold}%)"
+                      )
+
+          with open("regression-report.txt", "w") as f:
+              if violations:
+                  f.write("REGRESSIONS DETECTED:\n")
+                  for v in violations:
+                      f.write(f"  {v}\n")
+              else:
+                  f.write("No significant regressions.\n")
+
+          sys.exit(0)
+          PYEOF
+
+          HAS_REGRESSIONS=false
+          if grep -q "REGRESSIONS DETECTED" regression-report.txt; then
+            HAS_REGRESSIONS=true
+          fi
+
+          {
+            echo "comparison<<EOF"
+            cat bench-comparison.txt
+            echo "EOF"
+            echo "regression_report<<REOF"
+            cat regression-report.txt
+            echo "REOF"
+            echo "has_regressions=$HAS_REGRESSIONS"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Post benchmark results
+        if: steps.crates.outputs.skip != 'true'
+        # v7.0.1
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const comparison = `${{ steps.compare.outputs.comparison }}`;
+            const regressionReport =
+              `${{ steps.compare.outputs.regression_report }}`;
+            const hasRegressions = ${{ steps.compare.outputs.has_regressions }};
+
+            let body = '## Benchmark Results\n\n';
+
+            if (hasRegressions) {
+              body += '> [!WARNING]\n';
+              body += '> Per-crate regression thresholds exceeded\n\n';
+              body += '```\n' + regressionReport + '\n```\n\n';
+            }
+
+            body += '<details>\n<summary>Full comparison</summary>\n\n';
+            body += '```\n' + comparison + '\n```\n\n';
+            body += '</details>\n\n';
+            const prSha = context.sha.substring(0, 7);
+            const pr = context.payload.pull_request;
+            const baseSha = pr.base.sha.substring(0, 7);
+            body += `_Benchmarks: \`${prSha}\` vs \`${baseSha}\`_`;
+
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number
+            });
+
+            const existingComment = comments.find(c =>
+              c.user.type === 'Bot' &&
+              c.body.includes('## Benchmark Results')
+            );
+
+            if (existingComment) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existingComment.id,
+                body: body
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: body
+              });
+            }

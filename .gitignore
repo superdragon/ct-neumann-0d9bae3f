@@ -1,0 +1,80 @@
+# Rust
+target/
+# Track root Cargo.lock for reproducible builds and security audit
+# But ignore crate-level locks
+*/Cargo.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.so
+*.dylib
+*.dll
+
+# Coverage profiling
+*.profraw
+*.profdata
+coverage/
+lcov.info
+tarpaulin-report.html
+
+# Fuzzing artifacts (corpus is tracked, but crashes/artifacts are not)
+fuzz/artifacts/
+
+# Mutation testing output
+mutants.out/
+mutants.out.old/
+
+# TLA+ generated artifacts
+specs/tla/*.bin
+specs/tla/*_TTrace_*.tla
+specs/tla/states/
+specs/tla/tla2tools.jar
+specs/tla/tlc-results/
+
+# Backup files
+*.toml.old
+
+# Private/experimental crates (not for public release)
+experiments/
+seed_model/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+
+# TypeScript/JavaScript
+node_modules/
+dist/
+*.tsbuildinfo
+.vitest/
+
+# Coverage outputs (Istanbul, llvm-cov, etc.)
+**/coverage/
+
+# Documentation build outputs
+docs/book-output/
+
+# Plan files
+plan.md
+
+# Claude config (user-specific)
+CLAUDE.md
+review/

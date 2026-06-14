@@ -1,0 +1,31 @@
+[package]
+name = "tensor_spatial"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+readme = "../README.md"
+description = "R-tree spatial index for region and nearest-neighbor queries"
+
+[dependencies]
+thiserror.workspace = true
+serde.workspace = true
+
+[dev-dependencies]
+bitcode.workspace = true
+criterion.workspace = true
+parking_lot.workspace = true
+rand = "0.8"
+
+[[bench]]
+name = "spatial_bench"
+harness = false
+
+[lints]
+workspace = true

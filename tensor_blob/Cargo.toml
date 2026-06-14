@@ -1,0 +1,37 @@
+[package]
+name = "tensor_blob"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../README.md"
+description = "Content-addressable blob storage with streaming and garbage collection"
+
+[dependencies]
+tensor_store.workspace = true
+graph_engine = { workspace = true, optional = true }
+vector_engine = { workspace = true, optional = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "macros"] }
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[features]
+default = []
+graph = ["graph_engine"]
+vector = ["vector_engine"]
+full = ["graph", "vector"]
+
+[dev-dependencies]
+criterion = { workspace = true, features = ["async_tokio"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[[bench]]
+name = "blob_bench"
+harness = false
+
+[lints]
+workspace = true

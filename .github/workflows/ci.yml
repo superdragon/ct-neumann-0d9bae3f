@@ -1,0 +1,983 @@
+---
+name: CI
+
+"on":
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -Dwarnings
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    name: Detect Changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      typescript: ${{ steps.filter.outputs.typescript }}
+      python: ${{ steps.filter.outputs.python }}
+      rust: ${{ steps.filter.outputs.rust }}
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Filter paths
+        # v3.0.2
+        uses: >-
+          dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36
+        id: filter
+        with:
+          filters: |
+            typescript:
+              - 'neumann-ts/**'
+            python:
+              - 'neumann-py/**'
+            rust:
+              - '**/*.rs'
+              - '**/Cargo.toml'
+              - 'Cargo.lock'
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+          components: rustfmt
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+  bench-inventory:
+    name: Benchmark Inventory
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Validate benchmark inventory
+        run: |
+          chmod +x scripts/validate-bench-inventory.sh
+          ./scripts/validate-bench-inventory.sh
+
+  clippy:
+    name: Clippy
+    needs: [fmt]
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+          components: clippy
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and mold linker
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Run clippy
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+        run: |
+          cargo clippy --workspace \
+            --exclude fuzz \
+            --exclude neumann-native \
+            --features tls,metrics,full,graph,vector,\
+          fuzzing,test-internals,embedded,remote \
+            -- -D warnings
+
+  test:
+    name: Test
+    needs: [clippy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and mold linker
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Install cargo-nextest
+        # v2.52.4
+        uses: >-
+          taiki-e/install-action@f8d25fb8a2df08dcd3cead89780d572767b8655f
+        with:
+          tool: cargo-nextest
+
+      - name: Run tests
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+        run: |
+          cargo nextest run --workspace \
+            --profile ci \
+            --exclude fuzz \
+            --exclude neumann-native \
+            --features tls,metrics,full,graph,vector,\
+          fuzzing,test-internals,embedded,remote
+
+  coverage:
+    name: Coverage
+    needs: [test]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+          components: llvm-tools-preview
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and mold linker
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Install cargo-llvm-cov
+        # v2.52.4
+        uses: >-
+          taiki-e/install-action@f8d25fb8a2df08dcd3cead89780d572767b8655f
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Clean coverage artifacts
+        run: cargo llvm-cov clean --workspace
+
+      - name: Generate coverage report
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+        run: |
+          cargo llvm-cov --workspace \
+            --exclude fuzz \
+            --exclude neumann-native \
+            --exclude integration_tests \
+            --exclude stress_tests \
+            --exclude examples \
+            --features tls,metrics,full,graph,vector,\
+          fuzzing,test-internals,embedded,remote \
+            --html --output-dir target/llvm-cov/html
+
+      - name: Generate codecov report
+        run: |
+          cargo llvm-cov --workspace \
+            --exclude fuzz \
+            --exclude neumann-native \
+            --exclude integration_tests \
+            --exclude stress_tests \
+            --exclude examples \
+            --features tls,metrics,full,graph,vector,\
+          fuzzing,test-internals,embedded,remote \
+            --no-run \
+            --codecov --output-path codecov.json
+
+      - name: Upload coverage HTML
+        if: always()
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: coverage-report
+          path: target/llvm-cov/html
+
+      - name: Upload to Codecov
+        if: always()
+        # v5.4.0
+        uses: >-
+          codecov/codecov-action@671740ac38dd9b0130fbe1cec585b89eea48d3de
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: codecov.json
+          fail_ci_if_error: false
+
+      - name: Verify coverage threshold (95%)
+        run: |
+          cargo llvm-cov --workspace \
+            --exclude fuzz \
+            --exclude neumann-native \
+            --exclude integration_tests \
+            --exclude stress_tests \
+            --exclude examples \
+            --features tls,metrics,full,graph,vector,\
+          fuzzing,test-internals,embedded,remote \
+            --no-run \
+            --fail-under-lines 95
+
+  doc:
+    name: Documentation
+    needs: [fmt]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Build docs
+        run: >-
+          cargo doc --workspace
+          --exclude fuzz
+          --exclude neumann-native
+          --no-deps
+        env:
+          RUSTDOCFLAGS: -Dwarnings
+
+  doc-coverage:
+    name: Doc Coverage
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # nightly
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: nightly
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and bc
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler bc
+
+      - name: Check doc coverage
+        run: |
+          chmod +x scripts/check-doc-coverage.sh
+          ./scripts/check-doc-coverage.sh
+
+  security-audit:
+    name: Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      checks: write
+      contents: read
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Run audit
+        # v2.0.0
+        uses: >-
+          rustsec/audit-check@dd51754d4e59da7395a4cd9b593f0ff2d61a9b95
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  cargo-deny:
+    name: Cargo Deny
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Run cargo-deny
+        # v2
+        uses: >-
+          EmbarkStudios/cargo-deny-action@3fd3802e88374d3fe9159b834c7714ec57d6c979
+        with:
+          command: check
+          arguments: --all-features
+
+  miri:
+    name: Miri (undefined behavior)
+    needs: [changes, clippy]
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      MIRIFLAGS: -Zmiri-tree-borrows
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # Pin nightly to avoid regressions in cargo-miri runner
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: nightly-2026-02-01
+          components: miri
+
+      - name: Setup Miri
+        working-directory: tensor_store
+        run: cargo +nightly-2026-02-01 miri setup
+
+      - name: Run Miri on mmap module
+        working-directory: tensor_store
+        run: |
+          cargo +nightly-2026-02-01 miri test mmap:: --lib
+
+      - name: Run Miri on embedding_slab module
+        working-directory: tensor_store
+        run: |
+          cargo +nightly-2026-02-01 miri test embedding_slab:: --lib
+
+  typescript-sdk:
+    name: TypeScript SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: >-
+      needs.changes.outputs.typescript == 'true' ||
+      github.event_name == 'push'
+    defaults:
+      run:
+        working-directory: neumann-ts
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Setup Node.js
+        # v4.1.0
+        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: neumann-ts/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Test with coverage (95% threshold enforced)
+        run: |
+          npm run coverage
+          npx vitest run --coverage \
+            --coverage.thresholds.lines=95 \
+            --coverage.thresholds.functions=95 \
+            --coverage.thresholds.statements=95 \
+            --coverage.thresholds.branches=94
+
+      - name: Upload coverage report
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: coverage-typescript-sdk
+          path: neumann-ts/coverage
+
+  python-sdk:
+    name: Python SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: changes
+    if: >-
+      needs.changes.outputs.python == 'true' ||
+      github.event_name == 'push'
+    defaults:
+      run:
+        working-directory: neumann-py
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Setup Python
+        # v5.6.0
+        uses: >-
+          actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: neumann-py/pyproject.toml
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Lint with ruff
+        run: ruff check .
+
+      - name: Format check with ruff
+        run: ruff format --check .
+
+      - name: Type check with mypy
+        run: mypy src/neumann --strict
+
+      - name: Test with coverage
+        run: >-
+          pytest
+          --cov=neumann
+          --cov-report=html
+          --cov-report=term
+          --cov-fail-under=95
+
+      - name: Upload coverage report
+        # v4.6.2
+        uses: >-
+          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: coverage-python-sdk
+          path: neumann-py/htmlcov
+
+  cross-platform:
+    name: Cross-Platform
+    needs: [changes]
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and mold (Linux)
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Install protoc (macOS)
+        if: runner.os == 'macOS'
+        run: brew install protobuf
+
+      - name: Install protoc (Windows)
+        if: runner.os == 'Windows'
+        run: choco install protoc
+
+      - name: Install cargo-nextest
+        # v2.52.4
+        uses: >-
+          taiki-e/install-action@f8d25fb8a2df08dcd3cead89780d572767b8655f
+        with:
+          tool: cargo-nextest
+
+      - name: Build workspace
+        run: >-
+          cargo build --workspace
+          --exclude fuzz
+          --exclude neumann-native
+
+      - name: Test core crates (Linux)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+        run: |
+          cargo nextest run --profile ci \
+            -p tensor_store \
+            -p relational_engine \
+            -p graph_engine \
+            -p vector_engine \
+            -p neumann_parser \
+            -p query_router
+
+      - name: Test core crates (non-Linux)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          cargo nextest run --profile ci \
+            -p tensor_store \
+            -p relational_engine \
+            -p graph_engine \
+            -p vector_engine \
+            -p neumann_parser \
+            -p query_router
+
+  docker:
+    name: Docker Build & Scan
+    needs: [changes, test]
+    if: >-
+      needs.changes.outputs.rust == 'true' ||
+      github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Set up Docker Buildx
+        # v3.10.0
+        uses: >-
+          docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2
+
+      - name: Build CLI image
+        # v6.15.0
+        uses: >-
+          docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          target: cli
+          push: false
+          tags: neumann-cli:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build Server image
+        # v6.15.0
+        uses: >-
+          docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          target: server
+          push: false
+          tags: neumann-server:ci
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan CLI image for vulnerabilities
+        # v0.35.0
+        uses: >-
+          aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          image-ref: neumann-cli:ci
+          format: table
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+
+      - name: Scan Server image for vulnerabilities
+        # v0.35.0
+        uses: >-
+          aquasecurity/trivy-action@57a97c7e7821a5776cebc9bb87c984fa69cba8f1
+        with:
+          image-ref: neumann-server:ci
+          format: table
+          exit-code: 1
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+
+  stress-pr:
+    name: Stress Tests (PR)
+    needs: [clippy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc and mold linker
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler mold clang
+
+      - name: Install cargo-nextest
+        # v2.52.4
+        uses: >-
+          taiki-e/install-action@f8d25fb8a2df08dcd3cead89780d572767b8655f
+        with:
+          tool: cargo-nextest
+
+      - name: Run fast stress tests (Tier 1)
+        env:
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+          CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: >-
+            -Clink-arg=-fuse-ld=mold
+          STRESS_THREADS: "4"
+          STRESS_ENTITIES: "10000"
+          STRESS_DURATION: "10"
+        run: |
+          cargo nextest run \
+            --package stress_tests \
+            --profile stress-pr \
+            --run-ignored ignored-only \
+            -E 'binary(~crash_recovery)
+              | (binary(~cache_stress)
+                & not test(~eviction_performance)
+                & not test(~semantic_throughput))
+              | binary(~clock_drift)
+              | binary(~graph_algorithm_stress)
+              | binary(~graph_index_stress)
+              | binary(~graph_toctou)
+              | binary(~partition_churn)
+              | binary(~query_router_stress)
+              | (binary(~slab_router)
+                & not test(~throughput_stability))'
+
+  pr-size:
+    name: PR Size Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event_name == 'pull_request'
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          fetch-depth: 0
+
+      - name: Calculate PR size
+        id: size
+        run: |
+          BASE="origin/${{ github.base_ref }}"
+          ADDS=$(git diff --numstat "$BASE...HEAD" | \
+            awk '{sum += $1} END {print sum+0}')
+          DELS=$(git diff --numstat "$BASE...HEAD" | \
+            awk '{sum += $2} END {print sum+0}')
+          TOTAL=$((ADDS + DELS))
+
+          if [ "$TOTAL" -lt 10 ]; then
+            LABEL="size/XS"
+          elif [ "$TOTAL" -lt 100 ]; then
+            LABEL="size/S"
+          elif [ "$TOTAL" -lt 500 ]; then
+            LABEL="size/M"
+          elif [ "$TOTAL" -lt 1000 ]; then
+            LABEL="size/L"
+          elif [ "$TOTAL" -lt 2000 ]; then
+            LABEL="size/XL"
+          else
+            LABEL="size/XXL"
+          fi
+
+          {
+            echo "additions=$ADDS"
+            echo "deletions=$DELS"
+            echo "total=$TOTAL"
+            echo "label=$LABEL"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Add size label
+        # v7.0.1
+        uses: >-
+          actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const label = '${{ steps.size.outputs.label }}';
+
+            const { data: labels } = await github.rest.issues
+              .listLabelsOnIssue({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number
+              });
+
+            for (const existingLabel of labels) {
+              if (existingLabel.name.startsWith('size/')) {
+                await github.rest.issues.removeLabel({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: context.issue.number,
+                  name: existingLabel.name
+                }).catch(() => {});
+              }
+            }
+
+            await github.rest.issues.addLabels({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: context.issue.number,
+              labels: [label]
+            });
+
+      - name: Comment on large PRs
+        if: steps.size.outputs.total >= 1000
+        # v7.0.1
+        uses: >-
+          actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd
+        with:
+          script: |
+            const total = ${{ steps.size.outputs.total }};
+            const adds = ${{ steps.size.outputs.additions }};
+            const dels = ${{ steps.size.outputs.deletions }};
+
+            const body = `## Large PR Warning
+
+            This PR has **${total.toLocaleString()} lines** changed \
+            (+${adds.toLocaleString()}/-${dels.toLocaleString()}).
+
+            Large PRs are harder to review. Consider:
+            - Breaking this into smaller, focused PRs
+            - If AI-generated, review each change separately
+            - Ensure tests cover all new code paths
+
+            > Tip: Smaller PRs get reviewed faster.`;
+
+            const { data: comments } = await github.rest.issues
+              .listComments({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number
+              });
+
+            const existing = comments.find(c =>
+              c.user.type === 'Bot' &&
+              c.body.includes('## Large PR Warning')
+            );
+
+            if (!existing) {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: context.issue.number,
+                body: body
+              });
+            }
+
+  publish-check:
+    name: Publish Dry Run
+    needs: [clippy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        # v4.2.2
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+
+      - name: Install Rust
+        # stable
+        uses: >-
+          dtolnay/rust-toolchain@f7ccc83f9ed1e5b9c81d8a67d7ad1a747e22a561
+        with:
+          toolchain: stable
+
+      - name: Cache Rust
+        # v2.7.8
+        uses: >-
+          Swatinem/rust-cache@779680da715d629ac1d338a641029a2f4372abb5
+
+      - name: Install protoc
+        run: >-
+          sudo apt-get update &&
+          sudo apt-get install -y protobuf-compiler
+
+      - name: Verify crate packaging
+        run: |
+          set -euo pipefail
+
+          # Leaf crates (no internal deps): full dry-run publish
+          LEAF_CRATES=(tensor_compress neumann_parser tensor_spatial)
+          for crate in "${LEAF_CRATES[@]}"; do
+            echo "Dry-run publish $crate..."
+            cargo publish --package "$crate" --dry-run --allow-dirty
+          done
+
+          # All crates: verify packaging metadata and file inclusion
+          ALL_CRATES=(
+            tensor_compress neumann_parser tensor_spatial
+            tensor_store
+            relational_engine graph_engine vector_engine
+            tensor_vault tensor_cache tensor_blob tensor_chain
+            tensor_checkpoint
+            tensor_unified
+            query_router
+            neumann_server neumann_client
+            neumann-db
+          )
+          for crate in "${ALL_CRATES[@]}"; do
+            echo "Checking package contents for $crate..."
+            cargo package --package "$crate" --allow-dirty --list > /dev/null
+          done
+
+  ci-success:
+    name: CI Success
+    needs:
+      - fmt
+      - clippy
+      - test
+      - coverage
+      - doc
+      - doc-coverage
+      - security-audit
+      - cargo-deny
+      - miri
+      - cross-platform
+      - typescript-sdk
+      - python-sdk
+      - docker
+      - pr-size
+      - bench-inventory
+      - stress-pr
+      - publish-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: always()
+    steps:
+      - name: Check all jobs passed
+        run: |
+          echo "Checking job results..."
+          FAILED=false
+
+          FMT="${{ needs.fmt.result }}"
+          CLIPPY="${{ needs.clippy.result }}"
+          TEST="${{ needs.test.result }}"
+          COV="${{ needs.coverage.result }}"
+          DOC="${{ needs.doc.result }}"
+          AUDIT="${{ needs.security-audit.result }}"
+          DENY="${{ needs.cargo-deny.result }}"
+          DOCCOV="${{ needs.doc-coverage.result }}"
+          MIRI="${{ needs.miri.result }}"
+          CROSS="${{ needs.cross-platform.result }}"
+          DOCKER="${{ needs.docker.result }}"
+          TS="${{ needs.typescript-sdk.result }}"
+          PY="${{ needs.python-sdk.result }}"
+          PR="${{ needs.pr-size.result }}"
+          BENCH="${{ needs.bench-inventory.result }}"
+          STRESS="${{ needs.stress-pr.result }}"
+          PUBLISH="${{ needs.publish-check.result }}"
+
+          for job in fmt:$FMT clippy:$CLIPPY \
+                     test:$TEST coverage:$COV doc:$DOC \
+                     security-audit:$AUDIT cargo-deny:$DENY \
+                     publish-check:$PUBLISH; do
+            name="${job%%:*}"
+            result="${job##*:}"
+            if [[ "$result" != "success" ]]; then
+              echo "::error::$name failed: $result"
+              FAILED=true
+            fi
+          done
+
+          for job in doc-coverage:$DOCCOV miri:$MIRI \
+                     cross-platform:$CROSS docker:$DOCKER \
+                     typescript-sdk:$TS python-sdk:$PY pr-size:$PR \
+                     bench-inventory:$BENCH stress-pr:$STRESS; do
+            name="${job%%:*}"
+            result="${job##*:}"
+            if [[ "$result" != "success" \
+                  && "$result" != "skipped" \
+                  && "$result" != "cancelled" ]]; then
+              echo "::error::$name failed: $result"
+              FAILED=true
+            fi
+          done
+
+          if [ "$FAILED" = true ]; then
+            exit 1
+          fi
+          echo "All required jobs passed!"

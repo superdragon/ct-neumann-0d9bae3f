@@ -1,0 +1,34 @@
+[package]
+name = "stress_tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+description = "Performance and concurrency stress tests for Neumann"
+
+[dependencies]
+tensor_store.workspace = true
+tensor_compress.workspace = true
+tensor_chain.workspace = true
+relational_engine.workspace = true
+graph_engine.workspace = true
+vector_engine.workspace = true
+tensor_vault.workspace = true
+tensor_cache.workspace = true
+tensor_blob = { workspace = true, features = ["full"] }
+tensor_checkpoint.workspace = true
+tensor_unified.workspace = true
+query_router.workspace = true
+integration_tests = { path = "../integration_tests" }
+
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures.workspace = true
+rayon.workspace = true
+hdrhistogram = "7.5"
+rand.workspace = true
+rand_chacha = "0.9"
+tempfile.workspace = true
+
+[lints]
+workspace = true

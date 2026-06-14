@@ -1,0 +1,599 @@
+---
+name: Release
+
+"on":
+  push:
+    tags:
+      - 'v*'
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    outputs:
+      upload_url: ${{ steps.create_release.outputs.upload_url }}
+      version: ${{ steps.get_version.outputs.version }}
+      is_prerelease: ${{ steps.get_version.outputs.is_prerelease }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Get version from tag
+        id: get_version
+        run: |
+          VERSION="${GITHUB_REF#refs/tags/}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *"-alpha"* ]] || \
+             [[ "$VERSION" == *"-beta"* ]] || \
+             [[ "$VERSION" == *"-rc"* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Generate changelog
+        id: changelog
+        run: |
+          PREV=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || echo "")
+          VER="${{ steps.get_version.outputs.version }}"
+
+          if [ -n "$PREV" ]; then
+            echo "Generating changelog from $PREV to $VER"
+            git log --pretty=format:"- %s (%h)" "$PREV"..HEAD > changelog.txt
+          else
+            echo "No previous tag found, using recent commits"
+            git log --pretty=format:"- %s (%h)" HEAD~20..HEAD > changelog.txt
+          fi
+
+      - name: Create Release
+        id: create_release
+        # v2.2.2
+        uses: >-
+          softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b
+        with:
+          tag_name: ${{ steps.get_version.outputs.version }}
+          name: Neumann ${{ steps.get_version.outputs.version }}
+          body_path: changelog.txt
+          draft: false
+          prerelease: ${{ steps.get_version.outputs.is_prerelease }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: create-release
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            archive: tar.gz
+          - target: x86_64-apple-darwin
+            os: macos-latest
+            archive: tar.gz
+          - target: aarch64-apple-darwin
+            os: macos-14
+            archive: tar.gz
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            archive: zip
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libssl-dev \
+            protobuf-compiler
+
+      - name: Install macOS dependencies
+        if: runner.os == 'macOS'
+        run: |
+          brew install protobuf
+
+      - name: Install Windows dependencies
+        if: runner.os == 'Windows'
+        run: |
+          choco install protoc
+
+      - name: Build
+        shell: bash
+        run: |
+          cargo build --release \
+            --package neumann-db \
+            --target ${{ matrix.target }}
+
+      - name: Package (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          VERSION="${{ needs.create-release.outputs.version }}"
+          TARGET="${{ matrix.target }}"
+          ARCHIVE="${{ matrix.archive }}"
+          BUILD_DIR="target/$TARGET/release/build"
+
+          mkdir -p dist
+          cp "target/$TARGET/release/neumann" dist/
+          cp README.md LICENSE* dist/ 2>/dev/null || true
+
+          COMP=$(find "$BUILD_DIR" \
+            -path "*neumann-*/out/completions" \
+            -type d | head -1)
+          if [ -d "$COMP" ]; then
+            mkdir -p dist/completions
+            cp "$COMP"/* dist/completions/
+          fi
+
+          MAN=$(find "$BUILD_DIR" \
+            -path "*neumann-*/out/man" \
+            -type d | head -1)
+          if [ -d "$MAN" ]; then
+            mkdir -p dist/man
+            cp "$MAN"/* dist/man/
+          fi
+
+          cd dist
+          tar -czvf "../neumann-$VERSION-$TARGET.$ARCHIVE" -- *
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ver = "${{ needs.create-release.outputs.version }}"
+          $tgt = "${{ matrix.target }}"
+          $arc = "${{ matrix.archive }}"
+          $build = "target/$tgt/release/build"
+
+          New-Item -ItemType Directory -Force -Path dist
+          Copy-Item "target/$tgt/release/neumann.exe" dist/
+          Copy-Item README.md dist/ -ErrorAction SilentlyContinue
+          Copy-Item LICENSE* dist/ -ErrorAction SilentlyContinue
+
+          $comp = Get-ChildItem -Path $build `
+            -Recurse -Directory -Filter "completions" |
+            Where-Object { $_.FullName -like "*neumann-*out*" } |
+            Select-Object -First 1
+          if ($comp) {
+            New-Item -ItemType Directory -Force -Path dist/completions
+            Copy-Item "$($comp.FullName)/*" dist/completions/
+          }
+
+          $man = Get-ChildItem -Path $build `
+            -Recurse -Directory -Filter "man" |
+            Where-Object { $_.FullName -like "*neumann-*out*" } |
+            Select-Object -First 1
+          if ($man) {
+            New-Item -ItemType Directory -Force -Path dist/man
+            Copy-Item "$($man.FullName)/*" dist/man/
+          }
+
+          Compress-Archive -Path dist/* `
+            -DestinationPath "neumann-$ver-$tgt.$arc"
+
+      - name: Install cosign
+        # v3.7.0
+        uses: >-
+          sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
+
+      - name: Sign release artifact
+        shell: bash
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE: ${{ matrix.archive }}
+        run: |
+          ARTIFACT="neumann-$VERSION-$TARGET.$ARCHIVE"
+          cosign sign-blob --yes \
+            --bundle "$ARTIFACT.bundle" \
+            "$ARTIFACT"
+
+      - name: Upload Release Asset
+        # v2.2.2
+        uses: >-
+          softprops/action-gh-release@a06a81a03ee405af7f2048a818ed3f03bbf83c7b
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ needs.create-release.outputs.version }}
+          files: |
+            neumann-*.tar.gz
+            neumann-*.tar.gz.bundle
+            neumann-*.zip
+            neumann-*.zip.bundle
+
+  docker:
+    name: Publish to Docker Hub
+    needs: create-release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKER_USERNAME }}
+          password: ${{ secrets.DOCKER_PASSWORD }}
+
+      - name: Extract version
+        id: version
+        run: |
+          VERSION="${{ needs.create-release.outputs.version }}"
+          echo "tag=${VERSION#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push server image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: server
+          push: true
+          tags: |
+            shadylukinack/neumann:${{ steps.version.outputs.tag }}
+            shadylukinack/neumann:latest
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build and push CLI image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: cli
+          push: true
+          tags: |
+            shadylukinack/neumann:${{ steps.version.outputs.tag }}-cli
+            shadylukinack/neumann:cli
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Install cosign
+        # v3.7.0
+        uses: >-
+          sigstore/cosign-installer@faadad0cce49287aee09b3a48701e75088a2c6ad
+
+      - name: Sign server image
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          cosign sign --yes "shadylukinack/neumann:$TAG"
+          cosign sign --yes "shadylukinack/neumann:latest"
+
+      - name: Sign CLI image
+        run: |
+          TAG="${{ steps.version.outputs.tag }}"
+          cosign sign --yes "shadylukinack/neumann:$TAG-cli"
+          cosign sign --yes "shadylukinack/neumann:cli"
+
+  publish-crates:
+    name: Publish to crates.io
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    if: needs.create-release.outputs.is_prerelease == 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libssl-dev \
+            protobuf-compiler
+
+      - name: Publish to crates.io
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+
+          publish_crate() {
+            local crate="$1"
+            local attempt=0
+            local max=5
+            while [ $attempt -lt $max ]; do
+              attempt=$((attempt + 1))
+              echo "Publishing $crate (attempt $attempt/$max)..."
+              local output
+              output=$(cargo publish --package "$crate" 2>&1) && {
+                echo "Published $crate successfully."
+                return 0
+              }
+              echo "$output"
+              if echo "$output" | grep -qE "already uploaded|already exists"; then
+                echo "$crate already published, skipping."
+                return 0
+              fi
+              if [ $attempt -lt $max ]; then
+                local delay=$((attempt * 60))
+                echo "Rate limited. Retrying $crate in ${delay}s..."
+                sleep "$delay"
+              fi
+            done
+            echo "::error::Failed to publish $crate after $max attempts"
+            return 1
+          }
+
+          LAYER_WAIT=60
+          CRATE_WAIT=30
+
+          # L1: Foundation (no internal deps)
+          publish_crate tensor_compress
+          sleep $CRATE_WAIT
+          publish_crate neumann_parser
+          sleep $CRATE_WAIT
+          publish_crate tensor_spatial
+
+          echo "Waiting for crates.io index propagation..."
+          sleep $LAYER_WAIT
+
+          # L2: Core storage
+          publish_crate tensor_store
+
+          sleep $LAYER_WAIT
+
+          # L3: Engine layer
+          publish_crate relational_engine
+          sleep $CRATE_WAIT
+          publish_crate graph_engine
+          sleep $CRATE_WAIT
+          publish_crate vector_engine
+
+          sleep $LAYER_WAIT
+
+          # L4: Specialized storage
+          publish_crate tensor_vault
+          sleep $CRATE_WAIT
+          publish_crate tensor_cache
+          sleep $CRATE_WAIT
+          publish_crate tensor_blob
+          sleep $CRATE_WAIT
+          publish_crate tensor_chain
+
+          sleep $LAYER_WAIT
+
+          # L5: Checkpoint
+          publish_crate tensor_checkpoint
+
+          sleep $LAYER_WAIT
+
+          # L6: Unified (depends on engines)
+          publish_crate tensor_unified
+
+          sleep $LAYER_WAIT
+
+          # L7: Query router (depends on everything)
+          publish_crate query_router
+
+          sleep $LAYER_WAIT
+
+          # L8: Server and client
+          publish_crate neumann_server
+          sleep $CRATE_WAIT
+          publish_crate neumann_client
+
+          sleep $LAYER_WAIT
+
+          # L9: CLI binary
+          publish_crate neumann-db
+
+  update-homebrew:
+    name: Update Homebrew Tap
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    if: needs.create-release.outputs.is_prerelease == 'false'
+    steps:
+      - name: Download release tarballs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          for target in aarch64-apple-darwin x86_64-apple-darwin \
+                        x86_64-unknown-linux-gnu; do
+            gh release download "$VERSION" \
+              --repo Shadylukin/Neumann \
+              --pattern "neumann-$VERSION-$target.tar.gz"
+          done
+
+      - name: Compute SHA256 hashes
+        id: hashes
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          arm64=$(sha256sum "neumann-$VERSION-aarch64-apple-darwin.tar.gz" \
+            | awk '{print $1}')
+          x64=$(sha256sum "neumann-$VERSION-x86_64-apple-darwin.tar.gz" \
+            | awk '{print $1}')
+          linux=$(sha256sum "neumann-$VERSION-x86_64-unknown-linux-gnu.tar.gz" \
+            | awk '{print $1}')
+          {
+            echo "arm64=$arm64"
+            echo "x64=$x64"
+            echo "linux=$linux"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@v6
+        with:
+          repository: Shadylukin/homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          path: homebrew-tap
+
+      - name: Update formula
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+          SHA_ARM64: ${{ steps.hashes.outputs.arm64 }}
+          SHA_X64: ${{ steps.hashes.outputs.x64 }}
+          SHA_LINUX: ${{ steps.hashes.outputs.linux }}
+        run: |
+          set -euo pipefail
+          SEMVER="${VERSION#v}"
+          mkdir -p homebrew-tap/Formula
+
+          BASE="https://github.com/Shadylukin/Neumann"
+          DL="$BASE/releases/download/$VERSION"
+          cat > homebrew-tap/Formula/neumann.rb <<FORMULA
+          class Neumann < Formula
+            desc "Unified tensor database"
+            homepage "$BASE"
+            version "$SEMVER"
+            license any_of: ["MIT", "Apache-2.0"]
+
+            on_macos do
+              on_arm do
+                url "$DL/neumann-$VERSION-aarch64-apple-darwin.tar.gz"
+                sha256 "$SHA_ARM64"
+              end
+              on_intel do
+                url "$DL/neumann-$VERSION-x86_64-apple-darwin.tar.gz"
+                sha256 "$SHA_X64"
+              end
+            end
+
+            on_linux do
+              url "$DL/neumann-$VERSION-x86_64-unknown-linux-gnu.tar.gz"
+              sha256 "$SHA_LINUX"
+            end
+
+            def install
+              bin.install "neumann"
+              bash_completion.install \
+                "completions/neumann.bash" => "neumann"
+              zsh_completion.install "completions/_neumann"
+              fish_completion.install "completions/neumann.fish"
+              man1.install "man/neumann.1"
+            end
+
+            test do
+              assert_match "neumann \#{version}",
+                shell_output("\#{bin}/neumann --version")
+            end
+          end
+          FORMULA
+
+          sed -i 's/^          //' homebrew-tap/Formula/neumann.rb
+
+      - name: Commit and push
+        working-directory: homebrew-tap
+        env:
+          VERSION: ${{ needs.create-release.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/neumann.rb
+          git commit -m "Update neumann to $VERSION"
+          git push
+
+  publish-npm:
+    name: Publish to npm
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    if: needs.create-release.outputs.is_prerelease == 'false'
+    defaults:
+      run:
+        working-directory: neumann-ts
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '20'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Run tests
+        run: npm test
+
+      - name: Update version
+        run: |
+          VERSION="${{ needs.create-release.outputs.version }}"
+          VERSION="${VERSION#v}"
+          # Ensure valid semver (append .0 if only major.minor)
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            VERSION="$VERSION.0"
+          fi
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+
+      - name: Publish to npm
+        run: npm publish --access public
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+
+  publish-pypi:
+    name: Publish to PyPI
+    needs: [create-release, build]
+    runs-on: ubuntu-latest
+    if: needs.create-release.outputs.is_prerelease == 'false'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Update version
+        run: |
+          VERSION="${{ needs.create-release.outputs.version }}"
+          VERSION="${VERSION#v}"
+          # Ensure valid semver (append .0 if only major.minor)
+          if [[ "$VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            VERSION="$VERSION.0"
+          fi
+          sed -i "s/^version = .*/version = \"$VERSION\"/" \
+            neumann-py/pyproject.toml
+
+      - name: Build wheels
+        uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64
+          args: --release --out dist
+          manylinux: auto
+          working-directory: neumann-py
+
+      - name: Install twine
+        run: pip install twine
+
+      - name: Check package
+        run: twine check neumann-py/dist/*
+
+      - name: Publish to PyPI
+        run: twine upload --skip-existing neumann-py/dist/*
+        env:
+          TWINE_USERNAME: __token__
+          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
