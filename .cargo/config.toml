@@ -1,0 +1,33 @@
+# Workspace cargo configuration
+
+[alias]
+# Strict clippy check (pedantic + nursery for lib/bins only)
+lint = "clippy --lib --bins --all-features -- -D warnings -W clippy::pedantic -W clippy::nursery"
+# Full clippy on all targets (tests allowed to use unwrap/expect/panic)
+lint-all = "clippy --all-targets --all-features -- -D warnings"
+# Full security check
+sec = ["audit", "deny check", "geiger --forbid-only"]
+
+[build]
+# Enable all warnings as errors for release builds
+rustflags = ["-D", "warnings"]
+# Parallel frontend jobs (proc-macros, build scripts)
+jobs = 10
+# NOTE: sccache removed - it invalidates fingerprints causing recompilation
+# Use RUSTC_WRAPPER=sccache for clean builds only
+
+[registries.crates-io]
+# Sparse protocol for faster index fetching
+protocol = "sparse"
+
+# Dev profile optimizations
+[profile.dev]
+# More codegen units = faster compile, slower runtime (fine for dev)
+codegen-units = 256
+# Skip debug info for dependencies
+[profile.dev.package."*"]
+debug = false
+
+# Faster incremental builds with split debuginfo
+[profile.dev.build-override]
+opt-level = 0

@@ -1,0 +1,48 @@
+[package]
+name = "query_router"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "../README.md"
+description = "Unified query routing across relational, graph, and vector engines"
+
+[dependencies]
+tensor_store.workspace = true
+tensor_chain.workspace = true
+relational_engine.workspace = true
+graph_engine.workspace = true
+vector_engine.workspace = true
+tensor_unified.workspace = true
+tensor_vault.workspace = true
+tensor_cache.workspace = true
+tensor_blob = { workspace = true, features = ["full"] }
+tensor_checkpoint.workspace = true
+neumann_parser.workspace = true
+tensor_spatial.workspace = true
+parking_lot.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "fs"] }
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bitcode.workspace = true
+hex.workspace = true
+rand = "0.8"
+tracing.workspace = true
+base64.workspace = true
+dashmap.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
+
+[[bench]]
+name = "query_router_bench"
+harness = false
+
+[lints]
+workspace = true

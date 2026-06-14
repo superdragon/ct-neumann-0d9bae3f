@@ -1,0 +1,33 @@
+[package]
+name = "tensor_checkpoint"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+keywords.workspace = true
+categories.workspace = true
+rust-version.workspace = true
+readme = "../README.md"
+description = "Checkpoint and rollback system for Neumann database"
+
+[dependencies]
+tensor_store.workspace = true
+serde.workspace = true
+bitcode.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "checkpoint_bench"
+harness = false
+
+[lints]
+workspace = true
