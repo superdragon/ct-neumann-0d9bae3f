@@ -66,7 +66,7 @@ jobs:
       - name: Upload rustdoc
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: rustdoc
           path: target/doc
@@ -117,7 +117,7 @@ jobs:
       - name: Upload book
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: book
           path: docs/book-output
@@ -220,7 +220,7 @@ jobs:
       - name: Upload Criterion output
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: criterion-${{ matrix.group }}
           path: target/criterion
@@ -259,7 +259,7 @@ jobs:
       - name: Upload updated benchmark docs
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: bench-docs
           path: docs/book/src/reference/benchmarks/
@@ -268,7 +268,7 @@ jobs:
       - name: Upload Criterion reports
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: criterion-reports
           path: target/criterion
@@ -277,7 +277,7 @@ jobs:
       - name: Upload baseline for PR comparisons
         # v4.6.2
         uses: >-
-          actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+          actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: criterion-baseline
           path: target/criterion/**/new/estimates.json
